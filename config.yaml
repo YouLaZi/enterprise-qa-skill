@@ -1,0 +1,23 @@
+# Enterprise Q&A Skill 配置文件
+# 复制自 config.yaml.example 并调整路径
+
+# 数据库配置
+database:
+  type: sqlite
+  path: ./enterprise.db
+
+# 知识库配置
+knowledge_base:
+  root_path: ./knowledge
+  index_type: bm25  # 使用关键词匹配
+
+# 时区设置
+timezone: Asia/Shanghai
+
+# 参考日期（考试环境固定日期）
+reference_date: "2026-03-27"
+
+# 日志配置
+logging:
+  level: INFO
+  file: ./logs/enterprise-qa.log

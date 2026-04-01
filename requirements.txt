@@ -1,0 +1,14 @@
+# Enterprise Q&A Skill - Dependencies
+# All scripts use Python standard library only - no external dependencies required.
+#
+# Core modules used:
+# - sqlite3 (built-in) - Database queries with parameterized statements
+# - json (built-in) - Structured input/output
+# - re (built-in) - SQL injection pattern detection
+# - pathlib (built-in) - Knowledge base file traversal
+# - argparse (built-in) - CLI argument parsing
+# - datetime (built-in) - Date calculations
+# - os (built-in) - Environment variable access
+#
+# Testing:
+pytest>=8.0.0
