@@ -17,48 +17,130 @@ DB_PATH = os.environ.get(
     os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "enterprise.db")
 )
 
+KB_PATH = os.environ.get(
+    "ENTERPRISE_QA_KB_PATH",
+    os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "knowledge")
+)
+
 # Reference date for the exam
 REFERENCE_DATE_STR = os.environ.get("ENTERPRISE_QA_REF_DATE", "2026-03-27")
 
-# Promotion rules - maps (from_level, to_level) to a list of conditions
-# Each condition: (name, check_function)
-PROMOTION_RULES = {
-    ("P4", "P5"): {
-        "label": "P4 → P5",
-        "conditions": [
-            {"name": "工作年限", "desc": "入职满 6 个月（或同等级满 1 年）", "type": "tenure_short"},
-            {"name": "绩效要求", "desc": "连续 2 季度≥B（无 C 或 D 评价）", "type": "kpi_consecutive_grade"},
-            {"name": "学习任务", "desc": "完成导师指定任务", "type": "manual"},
-        ],
-    },
-    ("P5", "P6"): {
-        "label": "P5 → P6",
-        "conditions": [
-            {"name": "工作年限", "desc": "入职满 1 年（或 P5 满 2 年）", "type": "tenure_or_level_tenure"},
-            {"name": "绩效要求", "desc": "连续 2 季度 KPI≥85（或年度平均≥85）", "type": "kpi_consecutive_or_avg"},
-            {"name": "项目经验", "desc": "主导或核心参与≥3 个（至少 1 个完整周期）", "type": "project_count"},
-            {"name": "事故记录", "desc": "无重大事故（P0/P1 级事故）", "type": "no_incidents"},
-        ],
-    },
-    ("P6", "P7"): {
-        "label": "P6 → P7",
-        "conditions": [
-            {"name": "工作年限", "desc": "P6 满 2 年（破格需特批）", "type": "level_tenure"},
-            {"name": "绩效要求", "desc": "连续 4 季度 KPI≥90（或年度 2 个 S）", "type": "kpi_consecutive_4_or_s_count"},
-            {"name": "项目经验", "desc": "主导项目≥2 个（作为技术负责人）", "type": "lead_project_count"},
-            {"name": "技术贡献", "desc": "技术突破/专利/论文（至少 1 项）", "type": "manual"},
-        ],
-    },
-    ("P7", "P8"): {
-        "label": "P7 → P8",
-        "conditions": [
-            {"name": "工作年限", "desc": "P7 满 3 年", "type": "level_tenure"},
-            {"name": "绩效要求", "desc": "年度绩效至少 2 个 S（连续 2 年 A 以上）", "type": "s_count_per_year"},
-            {"name": "业务贡献", "desc": "显著业务贡献（营收/效率提升≥30%）", "type": "manual"},
-            {"name": "影响力", "desc": "团队培养/技术分享（培养 2 名以上骨干）", "type": "manual"},
-        ],
-    },
+# Map condition name keywords to check types
+_CONDITION_TYPE_MAP = {
+    "工作年限": "tenure_or_level_tenure",  # default, overridden by _detect_condition_type
+    "绩效要求": "kpi_consecutive_or_avg",
+    "项目经验": "project_count",
+    "事故记录": "no_incidents",
+    "技术贡献": "manual",
+    "业务贡献": "manual",
+    "影响力": "manual",
+    "学习任务": "manual",
 }
+
+
+def _detect_condition_type(name: str, desc: str) -> str:
+    """Detect condition check type from name + description patterns."""
+    if "年限" in name or "年" in name:
+        if "破格" in desc:
+            return "level_tenure"
+        if "6 个月" in desc or "半年" in desc:
+            return "tenure_short"
+        if "入职" in desc:
+            return "tenure_or_level_tenure"
+        if "满" in desc and "年" in desc:
+            return "level_tenure"
+        return "tenure_or_level_tenure"
+    if "绩效" in name or "KPI" in name or "kpi" in name:
+        if "连续 4" in desc:
+            return "kpi_consecutive_4_or_s_count"
+        if "连续 2 季度" in desc or "连续2季度" in desc:
+            if "≥B" in desc:
+                return "kpi_consecutive_grade"
+            return "kpi_consecutive_or_avg"
+        if "2 个 S" in desc:
+            return "s_count_per_year"
+        return "kpi_consecutive_or_avg"
+    if "项目" in name:
+        if "主导" in desc and "技术负责" in desc:
+            return "lead_project_count"
+        return "project_count"
+    if "事故" in name:
+        return "no_incidents"
+    return "manual"
+
+
+def _parse_promotion_rules(md_path: str) -> dict:
+    """Parse promotion rules from markdown knowledge base file.
+
+    Reads the ## 晋升条件 section and extracts per-level-pair conditions.
+    """
+    from pathlib import Path
+    import re as _re
+
+    path = Path(md_path)
+    if not path.exists():
+        return {}
+
+    content = path.read_text(encoding="utf-8")
+
+    rules = {}
+    # Match ### P4 → P5 style headers
+    section_pattern = _re.compile(r"###\s+(P\d+)\s*→\s*(P\d+)")
+    # Match table rows: | 条件 | 要求 | 说明 |
+    row_pattern = _re.compile(r"^\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|")
+
+    current_key = None
+    conditions = []
+
+    for line in content.split("\n"):
+        header = section_pattern.match(line.strip())
+        if header:
+            # Save previous section
+            if current_key and conditions:
+                rules[current_key] = {
+                    "label": f"{current_key[0]} → {current_key[1]}",
+                    "conditions": conditions,
+                }
+            current_key = (header.group(1), header.group(2))
+            conditions = []
+            continue
+
+        if current_key:
+            row = row_pattern.match(line.strip())
+            if row:
+                name = row.group(1).strip()
+                req = row.group(2).strip()
+                note = row.group(3).strip()
+                # Skip header rows
+                if name == "条件" or name.startswith("---"):
+                    continue
+                cond_type = _detect_condition_type(name, f"{req} {note}")
+                conditions.append({
+                    "name": name,
+                    "desc": f"{req}（{note}）" if note and note != "-" else req,
+                    "type": cond_type,
+                })
+
+    # Save last section
+    if current_key and conditions:
+        rules[current_key] = {
+            "label": f"{current_key[0]} → {current_key[1]}",
+            "conditions": conditions,
+        }
+
+    return rules
+
+
+# Lazy-load rules from markdown on first access
+_PROMOTION_RULES_CACHE = None
+
+
+def _get_promotion_rules() -> dict:
+    global _PROMOTION_RULES_CACHE
+    if _PROMOTION_RULES_CACHE is None:
+        md_path = os.path.join(KB_PATH, "promotion_rules.md")
+        _PROMOTION_RULES_CACHE = _parse_promotion_rules(md_path)
+    return _PROMOTION_RULES_CACHE
 
 
 def _get_employee(conn, name: str) -> dict:
@@ -304,6 +386,7 @@ def check_promotion(name: str, to_level: str = None) -> dict:
     Returns:
         Structured JSON with evaluation results.
     """
+    promotion_rules = _get_promotion_rules()
     ref_date = date.fromisoformat(REFERENCE_DATE_STR)
 
     conn = sqlite3.connect(DB_PATH)
@@ -328,14 +411,14 @@ def check_promotion(name: str, to_level: str = None) -> dict:
             to_level = f"P{level_num + 1}"
 
         rule_key = (current_level, to_level)
-        if rule_key not in PROMOTION_RULES:
+        if rule_key not in promotion_rules:
             return {
                 "success": False,
                 "error": f"不支持从 {current_level} 晋升到 {to_level} 的自动评估。"
-                         f"目前支持的晋升路径：{', '.join(f'{k[0]}→{k[1]}' for k in PROMOTION_RULES.keys())}"
+                         f"目前支持的晋升路径：{', '.join(f'{k[0]}→{k[1]}' for k in promotion_rules.keys())}"
             }
 
-        rule = PROMOTION_RULES[rule_key]
+        rule = promotion_rules[rule_key]
         projects = _get_projects(conn, employee_id)
         kpi_history = _get_kpi_history(conn, employee_id)
 

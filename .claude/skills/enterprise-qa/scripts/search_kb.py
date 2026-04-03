@@ -22,23 +22,59 @@ TOPIC_MAP = {
     "hr_policies.md": [
         "考勤", "迟到", "请假", "年假", "病假", "事假", "加班", "调休",
         "工作时间", "打卡", "婚假", "产假", "陪产假", "丧假", "弹性",
+        "扣款", "旷工", "请假", "假期", "上班", "下班",
     ],
     "promotion_rules.md": [
         "晋升", "升职", "P4", "P5", "P6", "P7", "P8", "P9", "P10",
         "职级", "破格", "评定", "评级", "考核", "提名", "答辩",
+        "升级", "晋级", "升等", "条件",
     ],
     "finance_rules.md": [
         "报销", "差旅", "招待", "发票", "机票", "酒店", "餐补",
         "财务", "费用", "审批", "打款", "预算",
+        "报账", "出差", "花销", "花费", "补贴", "差费",
     ],
     "tech_docs.md": [
         "技术", "技术栈", "框架", "代码规范", "review", "测试覆盖",
         "开发流程", "构建", "前端", "后端", "Python", "Go", "React", "Vue",
+        "编程", "开发", "架构",
     ],
     "faq.md": [
         "试用期", "五险一金", "工资", "远程", "停车位", "体检", "期权",
         "培训", "入职", "常见问题", "宵夜", "打车",
+        "社保", "公积金", "福利", "补贴",
     ],
+}
+
+# Synonym expansion: user term -> canonical terms for search
+SYNONYMS = {
+    # Time off
+    "换假": ["调休"],
+    "补休": ["调休"],
+    "休息": ["调休", "请假", "休假"],
+    "休假": ["年假", "请假", "调休"],
+    "放假": ["年假", "请假", "假期"],
+    "假期": ["年假", "请假", "病假", "事假"],
+    # Finance
+    "出差": ["差旅"],
+    "报账": ["报销"],
+    "花销": ["报销", "费用"],
+    "花费": ["报销", "费用"],
+    "补贴": ["餐补", "报销"],
+    "差费": ["差旅", "报销"],
+    # Career
+    "升级": ["晋升", "职级"],
+    "晋级": ["晋升"],
+    "加薪": ["晋升", "工资"],
+    "涨薪": ["晋升", "工资"],
+    # Work
+    "加班到很晚": ["加班", "调休"],
+    "晚到": ["迟到"],
+    "缺席": ["旷工", "请假"],
+    # HR
+    "社保": ["五险一金"],
+    "公积金": ["五险一金"],
+    "入职多久": ["试用期"],
 }
 
 # Meeting notes are handled separately
@@ -93,11 +129,42 @@ def _score_section(section_title: str, section_content: str, tokens: list) -> fl
     return score
 
 
+def _tokenize_chinese(query: str) -> list[str]:
+    """Tokenize Chinese text using known keywords as a dictionary.
+
+    Greedy longest-match: scan the query and extract any known keyword
+    from TOPIC_MAP and SYNONYMS, plus whitespace-split tokens.
+    """
+    all_keywords: set[str] = set()
+    for keywords in TOPIC_MAP.values():
+        all_keywords.update(keywords)
+    for syns in SYNONYMS.values():
+        all_keywords.update(syns)
+
+    # Sort by length descending for greedy longest-match
+    sorted_kw = sorted(all_keywords, key=len, reverse=True)
+
+    found: list[str] = []
+    remaining = query
+    while remaining:
+        matched = False
+        for kw in sorted_kw:
+            if remaining.startswith(kw):
+                found.append(kw)
+                remaining = remaining[len(kw):]
+                matched = True
+                break
+        if not matched:
+            remaining = remaining[1:]  # skip one character
+
+    return found
+
+
 def search(query: str, top_k: int = 3, doc_filter: str = None) -> dict:
     """Search the knowledge base for relevant sections.
 
     Args:
-        query: Space-separated keywords.
+        query: Search query in natural language.
         top_k: Maximum number of results to return.
         doc_filter: Optional specific document filename to search.
 
@@ -108,9 +175,35 @@ def search(query: str, top_k: int = 3, doc_filter: str = None) -> dict:
     if not kb_root.exists():
         return {"results": [], "error": f"知识库目录不存在：{KB_PATH}"}
 
-    tokens = [t.strip() for t in re.split(r"[\s,，、]+", query) if t.strip()]
-    if not tokens:
+    # Split on punctuation/whitespace first
+    raw_tokens = [t.strip() for t in re.split(r"[\s,，、？?。.！!]+", query) if t.strip()]
+    if not raw_tokens:
         return {"results": []}
+
+    # For each raw token, extract known keywords via dictionary-based segmentation
+    tokens: list[str] = []
+    for t in raw_tokens:
+        extracted = _tokenize_chinese(t)
+        if extracted:
+            tokens.extend(extracted)
+        else:
+            tokens.append(t)
+
+    # Expand synonyms: each token may produce additional canonical terms
+    expanded: list[str] = []
+    for t in tokens:
+        expanded.append(t)
+        if t in SYNONYMS:
+            expanded.extend(SYNONYMS[t])
+
+    # Deduplicate while preserving order
+    seen: set[str] = set()
+    unique_tokens: list[str] = []
+    for t in expanded:
+        if t not in seen:
+            seen.add(t)
+            unique_tokens.append(t)
+    tokens = unique_tokens
 
     # Determine which docs to search
     candidate_docs = []

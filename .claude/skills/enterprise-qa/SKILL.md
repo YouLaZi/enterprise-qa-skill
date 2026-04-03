@@ -25,20 +25,28 @@ description: >
 
 ## 执行流程
 
-收到问题后，**严格按以下步骤执行**：
+收到问题后，优先使用**确定性编排管线（pipeline）**处理：
 
-### Step 1: 安全检测（必须首先执行）
+### 推荐方式：Pipeline 一键执行
+
+```bash
+python .claude/skills/enterprise-qa/scripts/pipeline.py "用户的问题"
+```
+
+Pipeline 自动执行完整的 guard → classify → route → format 流程，返回结构化 JSON。
+**这是最可靠的方式**，避免 LLM 自由编排导致遗漏步骤或参数错误。
+
+### 手动分步执行（仅当 pipeline 无法处理时备用）
+
+#### Step 1: 安全检测
 
 ```bash
 python .claude/skills/enterprise-qa/scripts/guard.py "用户的问题"
 ```
 
-- 如果 `safe: false`：立即拒绝，输出错误信息，**不继续执行后续步骤**
-- 如果 `safe: true`：继续
+- `safe: false`：拒绝，不继续
 
-### Step 2: 意图分类
-
-根据问题内容判断类型：
+#### Step 2: 意图分类
 
 | 类型 | 特征关键词 | 数据源 |
 |------|-----------|--------|
@@ -47,34 +55,28 @@ python .claude/skills/enterprise-qa/scripts/guard.py "用户的问题"
 | Mixed | XX符合晋升条件吗、XX有多少假、具体员工+政策交叉 | DB + KB |
 | Ambiguous | 最近、有什么、随便看看 | 追问澄清 |
 
-### Step 3: 数据查询
+#### Step 3: 数据查询
 
-根据分类执行对应查询：
-
-#### 3A. 员工姓名解析（涉及人名时必须先执行）
+##### 3A. 员工姓名解析（涉及人名时先执行）
 
 ```bash
 python .claude/skills/enterprise-qa/scripts/resolve_name.py --name "张三"
 ```
 
-- 如果 `found: false`：直接告知"未找到该员工"，不继续查询
-- 如果 `ambiguous: true`：列出匹配项让用户确认
-- 返回结果包含 `employee_id`、`department`、`level`、`status` 等
-
-#### 3B. 数据库查询
+##### 3B. 数据库查询
 
 ```bash
 python .claude/skills/enterprise-qa/scripts/query_db.py \
   --sql "SELECT ..." --params '["param1", "param2"]'
 ```
 
-#### 3C. 知识库检索
+##### 3C. 知识库检索
 
 ```bash
 python .claude/skills/enterprise-qa/scripts/search_kb.py --query "关键词" --top-k 3
 ```
 
-#### 3D. 晋升资格检查（仅晋升类问题）
+##### 3D. 晋升资格检查（仅晋升类问题）
 
 ```bash
 python .claude/skills/enterprise-qa/scripts/check_promotion.py --name "王五" --to-level P6
@@ -251,21 +253,32 @@ WHERE employee_id = ? ORDER BY year, quarter
 
 ## 典型问题处理示例
 
-### T01: "张三的部门是什么？"
+### 推荐方式（Pipeline）
+
+```bash
+# 所有问题都可以通过 pipeline 一键处理：
+python .claude/skills/enterprise-qa/scripts/pipeline.py "张三的部门是什么"
+python .claude/skills/enterprise-qa/scripts/pipeline.py "王五符合P5晋升P6条件吗"
+python .claude/skills/enterprise-qa/scripts/pipeline.py "研发部有多少人"
+```
+
+### 手动分步示例
+
+#### T01: "张三的部门是什么？"
 
 1. guard.py → safe: true
 2. 分类: DB-only
 3. resolve_name.py --name "张三" → 返回 department="研发部"
 4. 输出: "张三的部门是研发部。" + 来源标注
 
-### T07: "王五符合P5晋升P6条件吗？"
+#### T07: "王五符合P5晋升P6条件吗？"
 
 1. guard.py → safe: true
 2. 分类: Mixed（晋升）
 3. check_promotion.py --name "王五" --to-level P6 → 返回结构化评估
 4. 按模板格式化表格输出
 
-### T10: "最近有什么事？"
+#### T10: "最近有什么事？"
 
 1. guard.py → safe: true
 2. 分类: Ambiguous
